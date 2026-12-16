@@ -53,6 +53,7 @@ struct Sidebar: View {
     @Binding var route: Route
     @Environment(LibraryStore.self) private var library
     @Environment(AppModel.self) private var appModel
+    @AppStorage("sidebar.watchedFoldersExpanded") private var foldersExpanded = false
 
     var body: some View {
         List(selection: Binding(get: { Optional(route) }, set: { if let r = $0 { route = r } })) {
@@ -76,7 +77,8 @@ struct Sidebar: View {
                     .buttonStyle(.borderless)
                     .help("Sort references by hand, one at a time, with the number keys")
             }
-            Section("Watched Folders") {
+            // Collapsed by default; the sidebar remembers if you open it.
+            Section("Watched Folders", isExpanded: $foldersExpanded) {
                 ForEach(library.folders) { folder in
                     HStack(spacing: 8) {
                         Image(systemName: folder.isInbox ? "tray.and.arrow.down" : "folder").foregroundStyle(.secondary)

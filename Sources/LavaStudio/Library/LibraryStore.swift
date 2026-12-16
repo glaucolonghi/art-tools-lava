@@ -264,6 +264,7 @@ final class LibraryStore {
         items[index].category = category
         items[index].manual = true
         items[index].needsReview = false
+        if category == .skip, let i = items[index].tags.firstIndex(of: "Back view?") { items[index].tags[i] = "Back view" }
         items[index].tags.removeAll { $0.hasSuffix("?") }
         if category != .skip { items[index].tags.removeAll { $0 == "Duplicate" }; items[index].duplicateOf = nil }
         scheduleSave()
@@ -274,8 +275,22 @@ final class LibraryStore {
             items[index].category = category
             items[index].manual = true
             items[index].needsReview = false
+            if category == .skip, let i = items[index].tags.firstIndex(of: "Back view?") { items[index].tags[i] = "Back view" }
             items[index].tags.removeAll { $0.hasSuffix("?") }
             if category != .skip { items[index].tags.removeAll { $0 == "Duplicate" }; items[index].duplicateOf = nil }
+        }
+        scheduleSave()
+    }
+
+    /// Moves references to Not Used by hand, with the reason shown on their tiles.
+    func setNotUsed(_ reason: SkipReason, for paths: Set<String>) {
+        for index in items.indices where paths.contains(items[index].path) {
+            items[index].category = .skip
+            items[index].manual = true
+            items[index].needsReview = false
+            items[index].tags.removeAll { SkipReason.reasonTags.contains($0) || $0.hasSuffix("?") }
+            if reason != .other { items[index].tags.insert(reason.rawValue, at: 0) }
+            if reason != .duplicate { items[index].duplicateOf = nil }
         }
         scheduleSave()
     }

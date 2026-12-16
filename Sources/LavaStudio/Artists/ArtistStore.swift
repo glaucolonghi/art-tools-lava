@@ -11,6 +11,12 @@ struct Artist: Codable, Identifiable, Hashable {
     var folderPath: String?
     var favorite = false
     var added = Date()
+    /// Custom card picture: a JPEG in the artist's board folder, and what it was cropped from.
+    var coverFile: String?
+    var coverSource: String?
+    var coverCrop: CoverCrop?
+
+    var coverURL: URL? { coverFile.map { ArtistBoard.folder(for: id).appendingPathComponent($0) } }
 
     var folderURL: URL? { folderPath.map { URL(fileURLWithPath: $0) } }
     var initials: String {
@@ -54,6 +60,32 @@ final class ArtistStore {
 
     func delete(_ artist: Artist) {
         artists.removeAll { $0.id == artist.id }
+        persist()
+        // The art board (copied images, notes, card picture) goes with the artist.
+        try? FileManager.default.removeItem(at: ArtistBoard.folder(for: artist.id))
+    }
+
+    /// Crops `source` for the artist's card and saves it as their card picture.
+    func setCover(_ artistID: UUID, source: URL, crop: CoverCrop) {
+        guard let index = artists.firstIndex(where: { $0.id == artistID }) else { return }
+        let folder = ArtistBoard.folder(for: artistID)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // A new name each time, so cached images of the old crop are never shown.
+        let name = "cover-\(UUID().uuidString.prefix(8)).jpg"
+        guard CoverCrop.render(source: source, crop: crop, to: folder.appendingPathComponent(name)) else { return }
+        if let old = artists[index].coverURL { try? FileManager.default.removeItem(at: old) }
+        artists[index].coverFile = name
+        artists[index].coverSource = source.path
+        artists[index].coverCrop = crop
+        persist()
+    }
+
+    func clearCover(_ artistID: UUID) {
+        guard let index = artists.firstIndex(where: { $0.id == artistID }) else { return }
+        if let old = artists[index].coverURL { try? FileManager.default.removeItem(at: old) }
+        artists[index].coverFile = nil
+        artists[index].coverSource = nil
+        artists[index].coverCrop = nil
         persist()
     }
 

@@ -9,9 +9,14 @@ struct LibraryView: View {
     @State private var dropTargeted = false
     @State private var selection: Set<String> = []
     @State private var anchor: String?
+    /// Not Used only: show one reason, or all when nil.
+    @State private var reason: SkipReason?
+
+    private var inCategory: [RefItem] { library.items(in: category).filter { $0.category != .pending || category == nil } }
 
     private var shown: [RefItem] {
-        let all = library.items(in: category).filter { $0.category != .pending || category == nil }
+        var all = inCategory
+        if category == .skip, let reason { all = all.filter { $0.skipReason == reason } }
         guard !search.isEmpty else { return all }
         let q = search.lowercased()
         return all.filter { $0.name.lowercased().contains(q) || $0.tags.contains { $0.lowercased().contains(q) } || $0.path.lowercased().contains(q) }
@@ -21,7 +26,7 @@ struct LibraryView: View {
         let items = shown
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                DropBanner(targeted: dropTargeted)
+                if category != .skip { DropBanner(targeted: dropTargeted) }
 
                 if category == nil, !library.reviewItems.isEmpty {
                     ReviewStrip()
@@ -39,6 +44,8 @@ struct LibraryView: View {
                         .buttonStyle(.borderedProminent).clipShape(Capsule())
                     }
                 }
+
+                if category == .skip { reasonFilter }
 
                 if items.isEmpty {
                     EmptyState(symbol: category?.symbol ?? "photo.on.rectangle.angled",
@@ -62,7 +69,8 @@ struct LibraryView: View {
             if !selection.isEmpty { SelectionBar(selection: $selection, items: items) }
         }
         .background(SelectAllShortcut { selection = Set(items.map(\.path)) })
-        .onChange(of: category) { selection = []; anchor = nil }
+        .onChange(of: category) { selection = []; anchor = nil; reason = nil }
+        .onChange(of: reason) { selection = []; anchor = nil }
         .searchable(text: $search, placement: .toolbar, prompt: "Search names, tags, folders")
         .navigationTitle(category?.title ?? "Library")
         .toolbar {
@@ -75,6 +83,20 @@ struct LibraryView: View {
                 Button { library.rescan() } label: { Label("Rescan", systemImage: "arrow.clockwise") }.help("Rescan watched folders")
             }
         }
+    }
+}
+
+extension LibraryView {
+    /// All · Back view · Duplicate · Other, with counts.
+    var reasonFilter: some View {
+        let all = inCategory
+        return Picker("Reason", selection: $reason) {
+            Text("All \(all.count)").tag(SkipReason?.none)
+            ForEach(SkipReason.allCases) { r in
+                Text("\(r.rawValue) \(all.filter { $0.skipReason == r }.count)").tag(SkipReason?.some(r))
+            }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
     }
 }
 
@@ -129,7 +151,7 @@ struct SelectionBar: View {
 extension SelectionBar {
     func moveButtons(labels: Bool) -> some View {
         HStack(spacing: 6) {
-            ForEach(RefCategory.studyModes + [.skip]) { category in
+            ForEach(RefCategory.studyModes) { category in
                 Button {
                     library.setCategory(category, for: selection)
                     selection = []
@@ -139,6 +161,15 @@ extension SelectionBar {
                 .buttonStyle(.bordered)
                 .help("Move to \(category.title)")
             }
+            Menu {
+                ForEach(SkipReason.allCases) { reason in
+                    Button { library.setNotUsed(reason, for: selection); selection = [] } label: { Label(reason.rawValue, systemImage: reason.symbol) }
+                }
+            } label: {
+                if labels { Label(RefCategory.skip.short, systemImage: RefCategory.skip.symbol) } else { Image(systemName: RefCategory.skip.symbol) }
+            }
+            .menuStyle(.button).buttonStyle(.bordered).fixedSize()
+            .help("Move to Not Used: back view, duplicate or other")
         }
         .fixedSize()
     }
@@ -240,11 +271,18 @@ struct RefMenu: View {
     var body: some View {
         Button("Study This Reference") { model.openStudy(item) }
         Divider()
-        ForEach(RefCategory.studyModes + [.skip]) { category in
+        ForEach(RefCategory.studyModes) { category in
             Button {
                 library.setCategory(category, for: item.path)
             } label: {
                 Label("Move to \(category.title)", systemImage: item.category == category ? "checkmark" : category.symbol)
+            }
+        }
+        Menu("Move to Not Used") {
+            ForEach(SkipReason.allCases) { reason in
+                Button { library.setNotUsed(reason, for: [item.path]) } label: {
+                    Label(reason.rawValue, systemImage: item.category == .skip && item.skipReason == reason ? "checkmark" : reason.symbol)
+                }
             }
         }
         Button("Sort Again Automatically") { library.retag(item.path) }

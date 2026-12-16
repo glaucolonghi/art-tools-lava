@@ -169,3 +169,28 @@ enum ImageFiles {
     static let extensions: Set<String> = ["jpg", "jpeg", "png", "heic", "heif", "tif", "tiff", "webp", "gif", "bmp"]
     static func isImage(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
 }
+
+/// Why a reference is in Not Used. Stored as a tag, so it shows on the tile and in search.
+enum SkipReason: String, CaseIterable, Identifiable {
+    case backView = "Back view"
+    case duplicate = "Duplicate"
+    case other = "Other"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .backView: return "person.fill.turn.left"
+        case .duplicate: return "square.on.square"
+        case .other: return "eye.slash"
+        }
+    }
+    /// The tags that mean this reason (auto-sorting may add a "?" when unsure).
+    static let reasonTags: Set<String> = ["Back view", "Back view?", "Duplicate"]
+}
+
+extension RefItem {
+    var skipReason: SkipReason {
+        if tags.contains("Duplicate") { return .duplicate }
+        if tags.contains("Back view") || tags.contains("Back view?") { return .backView }
+        return .other
+    }
+}
