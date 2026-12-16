@@ -44,7 +44,8 @@ final class LibraryStore {
         let key = "taggerVersion"
         guard UserDefaults.standard.integer(forKey: key) < Tagger.version else { return }
         UserDefaults.standard.set(Tagger.version, forKey: key)
-        enqueueTagging(also: items.filter { !$0.manual && $0.category != .pending }.map(\.path))
+        // Hand-sorted images keep their group but still need a fingerprint for duplicate finding.
+        enqueueTagging(also: items.filter { (!$0.manual && $0.category != .pending) || ($0.manual && $0.fingerprint.flatMap(Duplicates.parse) == nil) }.map(\.path))
     }
 
     // MARK: Queries
@@ -163,6 +164,7 @@ final class LibraryStore {
         // Keep items from folders that are currently unreadable (e.g. unplugged drive); drop deleted files.
         let scannedFolders = Set(found.filter { !$0.value.isEmpty || FileManager.default.fileExists(atPath: folderPath($0.key) ?? "") }.keys)
         items = byPath.values.filter { seen.contains($0.path) || !scannedFolders.contains($0.folderID) }
+        markDuplicates()
         enqueueTagging()
         scheduleSave()
     }
@@ -192,12 +194,19 @@ final class LibraryStore {
                 if self.taggingDone % 20 == 0 { self.scheduleSave() }
             }
             self?.tagTask = nil
+            self?.markDuplicates()
             self?.scheduleSave()
         }
     }
 
     private func apply(_ result: Tagger.Result?, to path: String) {
-        guard let index = items.firstIndex(where: { $0.path == path }), !items[index].manual else { return }
+        guard let index = items.firstIndex(where: { $0.path == path }) else { return }
+        if let result {
+            items[index].fingerprint = result.fingerprint
+            items[index].pixels = result.pixels
+        }
+        // Hand-sorted images keep their group; hidden duplicates stay hidden until markDuplicates says otherwise.
+        guard !items[index].manual, items[index].duplicateOf == nil else { return }
         if let result {
             items[index].category = result.category
             items[index].tags = result.tags
@@ -210,12 +219,53 @@ final class LibraryStore {
         }
     }
 
+    // MARK: Duplicates
+
+    /// Hides duplicates: in each set of copies of the same picture, the best copy stays and the
+    /// others go to Not Used tagged "Duplicate". Hand-sorted images are never moved; an image that
+    /// stops being a duplicate (its twin was deleted) is sorted again.
+    func markDuplicates() {
+        let entries: [(index: Int, print: Duplicates.Print)] = items.indices.compactMap { i in
+            items[i].fingerprint.flatMap(Duplicates.parse).map { (i, $0) }
+        }
+        let bestFirst = entries.indices.sorted { keepRank(items[entries[$0].index]) > keepRank(items[entries[$1].index]) }
+        var keeperFor: [Int: String] = [:]
+        for (duplicate, kept) in Duplicates.assign(entries.map(\.print), bestFirst: bestFirst) {
+            keeperFor[entries[duplicate].index] = items[entries[kept].index].path
+        }
+        var changed = false, resort = false
+        for i in items.indices where !items[i].manual {
+            if let keeper = keeperFor[i] {
+                if items[i].duplicateOf != keeper || items[i].category != .skip {
+                    items[i].duplicateOf = keeper
+                    items[i].category = .skip
+                    items[i].tags = ["Duplicate"]
+                    items[i].confidence = 0.9
+                    items[i].needsReview = false
+                    changed = true
+                }
+            } else if items[i].duplicateOf != nil {
+                items[i].duplicateOf = nil
+                items[i].category = .pending
+                changed = true; resort = true
+            }
+        }
+        if changed { scheduleSave() }
+        if resort { enqueueTagging() }
+    }
+
+    /// Which copy of a duplicate set to keep: one you sorted by hand into a group, then the largest, then the oldest.
+    private func keepRank(_ item: RefItem) -> (Int, Int, Int64, Double) {
+        (item.manual && item.category != .skip ? 1 : 0, item.pixels ?? 0, item.size, -item.added.timeIntervalSince1970)
+    }
+
     func setCategory(_ category: RefCategory, for path: String) {
         guard let index = items.firstIndex(where: { $0.path == path }) else { return }
         items[index].category = category
         items[index].manual = true
         items[index].needsReview = false
         items[index].tags.removeAll { $0.hasSuffix("?") }
+        if category != .skip { items[index].tags.removeAll { $0 == "Duplicate" }; items[index].duplicateOf = nil }
         scheduleSave()
     }
 
@@ -225,6 +275,7 @@ final class LibraryStore {
             items[index].manual = true
             items[index].needsReview = false
             items[index].tags.removeAll { $0.hasSuffix("?") }
+            if category != .skip { items[index].tags.removeAll { $0 == "Duplicate" }; items[index].duplicateOf = nil }
         }
         scheduleSave()
     }
@@ -253,6 +304,7 @@ final class LibraryStore {
     func retag(_ path: String) {
         guard let index = items.firstIndex(where: { $0.path == path }) else { return }
         items[index].manual = false
+        items[index].duplicateOf = nil
         items[index].category = .pending
         enqueueTagging()
     }

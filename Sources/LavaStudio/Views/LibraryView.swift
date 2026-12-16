@@ -253,6 +253,9 @@ struct RefMenu: View {
         Button("Rotate Right") { Task { await library.rotate(item.path, clockwise: true) } }
         Divider()
         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+        if let kept = item.duplicateOf {
+            Button("Show Kept Copy in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: kept)]) }
+        }
     }
 }
 

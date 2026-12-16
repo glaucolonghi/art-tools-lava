@@ -71,6 +71,12 @@ struct RefItem: Codable, Identifiable, Hashable {
     var needsReview = false
     var manual = false
     var added: Date = Date()
+    /// Perceptual fingerprint for finding near-duplicates (see Duplicates).
+    var fingerprint: String?
+    /// Full pixel count, so the largest copy of a duplicate set is kept.
+    var pixels: Int?
+    /// Set when this image was hidden as a near-duplicate of another: the kept copy's path.
+    var duplicateOf: String?
 
     var id: String { path }
     var url: URL { URL(fileURLWithPath: path) }

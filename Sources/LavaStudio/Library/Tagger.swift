@@ -9,6 +9,8 @@ enum Tagger {
         var category: RefCategory
         var tags: [String]
         var confidence: Double
+        var fingerprint: String? = nil
+        var pixels: Int? = nil
         var needsReview: Bool { confidence < 0.7 }
     }
 
@@ -27,7 +29,7 @@ enum Tagger {
                                       "monster", "creature", "bull", "cow", "goat", "sheep", "rabbit", "rodent", "bat", "feline", "canine"]
 
     /// Bump when the rules change so auto-sorted references get sorted again.
-    static let version = 2
+    static let version = 4
 
     /// What the back-view rule looks at, pulled out so it can be tested on its own.
     struct BackViewEvidence {
@@ -53,7 +55,10 @@ enum Tagger {
 
     static func classify(url: URL) -> Result? {
         guard let image = ImageLoader.cgImage(at: url, maxEdge: 1024) else { return nil }
-        return classify(image: image)
+        var result = classify(image: image)
+        result.fingerprint = Duplicates.fingerprint(image)
+        result.pixels = Duplicates.pixelCount(url)
+        return result
     }
 
     static func classify(image: CGImage) -> Result {
