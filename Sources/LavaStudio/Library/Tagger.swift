@@ -9,8 +9,14 @@ enum Tagger {
         var category: RefCategory
         var tags: [String]
         var confidence: Double
-        var fingerprint: String? = nil
         var pixels: Int? = nil
+        /// Apple Vision feature print, for finding similar images (see Similarity).
+        var featurePrint: Similarity.Vector? = nil
+        /// How far the head is turned away, in degrees: 0 facing you, 90 profile, 180 the back of the head.
+        var headTurn: Double? = nil
+        var fullBody = false
+        /// A person is what the picture is of (not a landscape, animal or cartoon with someone in it).
+        var personSubject = false
         var needsReview: Bool { confidence < 0.7 }
     }
 
@@ -29,35 +35,48 @@ enum Tagger {
                                       "monster", "creature", "bull", "cow", "goat", "sheep", "rabbit", "rodent", "bat", "feline", "canine"]
 
     /// Bump when the rules change so auto-sorted references get sorted again.
-    static let version = 4
+    static let version = 5
 
-    /// What the back-view rule looks at, pulled out so it can be tested on its own.
-    struct BackViewEvidence {
-        var faceCount: Int
-        /// Neck or a shoulder seen clearly (pose confidence ≥ 0.3).
-        var upperBody: Bool
-        /// Nose or an eye seen at all (pose confidence ≥ 0.1).
+    /// What the head-turn estimate looks at, pulled out so it can be tested on its own.
+    struct HeadEvidence {
+        /// Yaw of the largest face Vision found, in radians, or nil when no face was found.
+        var faceYaw: Double?
+        /// Nose or an eye seen clearly (pose confidence ≥ 0.3).
         var faceFeatures: Bool
-        var fullBody: Bool
+        /// An ear seen clearly.
+        var ears: Bool
+        /// Neck or a shoulder seen clearly.
+        var upperBody: Bool
         /// Tallest person box, as a share of the image height.
         var tallestHuman: Double
-        /// Landscape, animal or cartoon labels say the person isn't the subject.
-        var otherSubject: Bool
     }
 
-    /// A head or bust seen from behind, with no face at all: confidence, or nil if it isn't one.
-    static func backView(_ e: BackViewEvidence) -> Double? {
-        guard e.faceCount == 0, !e.faceFeatures, !e.fullBody, !e.otherSubject else { return nil }
-        if e.upperBody { return 0.75 }
-        if e.tallestHuman >= 0.45 { return 0.6 }
+    /// Estimated head turn in degrees (0 = facing you, 90 = profile, 135 = lost profile, 180 = back of
+    /// the head), or nil when there's no person to judge.
+    static func headTurn(_ e: HeadEvidence) -> Double? {
+        if let yaw = e.faceYaw { return min(90, abs(yaw) * 180 / .pi) }
+        if e.faceFeatures { return e.ears ? 100 : 90 }
+        if e.ears { return 135 }
+        if e.upperBody || e.tallestHuman >= 0.45 { return 180 }
         return nil
+    }
+
+    /// The Back view setting: a person turned at least `from` degrees, not a full figure, goes to Not Used.
+    static let defaultBackViewFrom = 120.0
+    static func isBackView(headTurn: Double?, personSubject: Bool, fullBody: Bool, from: Double) -> Bool {
+        guard personSubject, !fullBody, let headTurn else { return false }
+        return headTurn >= from
+    }
+
+    /// Sub-tag for a head by how far it's turned.
+    static func turnTag(_ degrees: Double) -> String {
+        degrees < 17 ? "Front" : degrees < 43 ? "Three-quarter" : degrees <= 100 ? "Profile" : degrees < 160 ? "Lost profile" : "Back of head"
     }
 
     static func classify(url: URL) -> Result? {
         guard let image = ImageLoader.cgImage(at: url, maxEdge: 1024) else { return nil }
         var result = classify(image: image)
-        result.fingerprint = Duplicates.fingerprint(image)
-        result.pixels = Duplicates.pixelCount(url)
+        result.pixels = Similarity.pixelCount(url)
         return result
     }
 
@@ -70,8 +89,11 @@ enum Tagger {
         let humanRequest = VNDetectHumanRectanglesRequest()
         humanRequest.upperBodyOnly = false
         let sceneRequest = VNClassifyImageRequest()
+        let printRequest = VNGenerateImageFeaturePrintRequest()
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         try? handler.perform([faceRequest, poseRequest, humanRequest, sceneRequest])
+        // On its own so a failure here can't cost the sorting.
+        try? handler.perform([printRequest])
 
         let faces = (faceRequest.results ?? []).sorted { area($0.boundingBox) > area($1.boundingBox) }
         let faceArea = faces.first.map { area($0.boundingBox) } ?? 0
@@ -97,13 +119,17 @@ enum Tagger {
         let sceneScore = score(sceneWords)
         let animal = animalScore >= 0.3 && animalScore >= sceneScore * 0.8
 
-        let backView = Tagger.backView(BackViewEvidence(
-            faceCount: faces.count,
-            upperBody: bodies.contains { $0.upper },
+        let upperBody = bodies.contains { $0.upper }
+        let turn = headTurn(HeadEvidence(
+            faceYaw: faces.first.map { $0.yaw?.doubleValue ?? 0 },
             faceFeatures: bodies.contains { $0.faceFeatures },
-            fullBody: fullBody != nil,
-            tallestHuman: tallestHuman,
-            otherSubject: animal || cartoon || sceneScore >= 0.5))
+            ears: bodies.contains { $0.ears },
+            upperBody: upperBody,
+            tallestHuman: tallestHuman))
+        let otherSubject = animal || cartoon || sceneScore >= 0.5
+        let personSubject = !otherSubject && (faceArea >= 0.025 || upperBody || tallestHuman >= 0.45)
+        // A head turned away with no face found: still a head, and the Back view setting decides if it's hidden.
+        let turnedAway = personSubject && faces.isEmpty && fullBody == nil && (turn ?? 0) > 90
 
         if cartoon && flat {
             category = .animation; confidence = 0.85
@@ -111,10 +137,8 @@ enum Tagger {
             category = .creature; confidence = has(artWords) ? 0.72 : 0.85
         } else if cartoon && faceArea < 0.10 {
             category = .animation; confidence = 0.6; tags.append("Animation?")
-        } else if let backView {
-            // Back of a head: no face to study, so it's set aside.
-            category = .skip; confidence = backView
-            tags.append(backView >= 0.7 ? "Back view" : "Back view?")
+        } else if turnedAway && !bodies.contains(where: { $0.hip && $0.height >= 0.35 }) {
+            category = .heads; confidence = upperBody ? 0.8 : 0.65
         } else if faceArea >= 0.10 {
             category = .heads; confidence = 0.95
         } else if let body = fullBody {
@@ -138,10 +162,7 @@ enum Tagger {
 
         switch category {
         case .heads:
-            if let yaw = faces.first?.yaw?.doubleValue {
-                let a = abs(yaw)
-                tags.append(a < 0.3 ? "Front" : a < 0.75 ? "Three-quarter" : "Profile")
-            }
+            if let turn { tags.append(turnTag(turn)) }
             if faces.count > 1 { tags.append("Group") }
         case .figure:
             if let body = fullBody ?? bodies.max(by: { $0.height < $1.height }) {
@@ -165,7 +186,9 @@ enum Tagger {
         default: break
         }
         if has(artWords) { tags.append("Artwork") }
-        return Result(category: category, tags: tags, confidence: confidence)
+        let featurePrint = (printRequest.results?.first).flatMap(Similarity.vector)
+        return Result(category: category, tags: tags, confidence: confidence, featurePrint: featurePrint, headTurn: turn,
+                      fullBody: fullBody != nil, personSubject: personSubject)
     }
 
     private static func area(_ r: CGRect) -> Double { Double(r.width * r.height) }
@@ -189,10 +212,13 @@ enum Tagger {
         var armsRaised = false
         var upper = false
         var faceFeatures = false
+        var ears = false
 
         init(_ observation: VNHumanBodyPoseObservation) {
             let all = (try? observation.recognizedPoints(.all)) ?? [:]
-            faceFeatures = [.nose, .leftEye, .rightEye].contains { (all[$0]?.confidence ?? 0) >= 0.1 }
+            // Pose guesses a nose on the back of a head at low confidence, so only clear sightings count.
+            faceFeatures = [.nose, .leftEye, .rightEye].contains { (all[$0]?.confidence ?? 0) >= 0.3 }
+            ears = [.leftEar, .rightEar].contains { (all[$0]?.confidence ?? 0) >= 0.3 }
             let points = all.filter { $0.value.confidence > 0.3 }
             upper = points[.neck] != nil || points[.leftShoulder] != nil || points[.rightShoulder] != nil
             func y(_ joint: VNHumanBodyPoseObservation.JointName) -> Double? { points[joint].map { Double($0.location.y) } }

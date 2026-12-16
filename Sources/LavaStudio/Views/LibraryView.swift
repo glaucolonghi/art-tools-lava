@@ -45,7 +45,10 @@ struct LibraryView: View {
                     }
                 }
 
-                if category == .skip { reasonFilter }
+                if category == .skip {
+                    reasonFilter
+                    NotUsedSettings()
+                }
 
                 if items.isEmpty {
                     EmptyState(symbol: category?.symbol ?? "photo.on.rectangle.angled",
@@ -97,6 +100,52 @@ extension LibraryView {
             }
         }
         .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+}
+
+/// The two automatic Not Used rules, as sliders. The library re-sorts as soon as one settles.
+struct NotUsedSettings: View {
+    @Environment(LibraryStore.self) private var library
+
+    var body: some View {
+        @Bindable var library = library
+        HStack(alignment: .top, spacing: 32) {
+            setting("Back view", symbol: SkipReason.backView.symbol, detail: backViewDetail) {
+                Slider(value: $library.backViewFrom, in: 90...190, step: 5) {
+                    EmptyView()
+                } minimumValueLabel: { Text("Profile").font(.caption2) } maximumValueLabel: { Text("Off").font(.caption2) }
+            }
+            setting("Similar images", symbol: SkipReason.duplicate.symbol, detail: similarDetail) {
+                Slider(value: $library.similarImages, in: 0...100, step: 1) {
+                    EmptyView()
+                } minimumValueLabel: { Text("Off").font(.caption2) } maximumValueLabel: { Text("Loose").font(.caption2) }
+            }
+        }
+        .padding(14)
+        .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+        .help("Applies to automatically sorted images. Ones you sorted by hand stay where you put them.")
+    }
+
+    private var backViewDetail: String {
+        let from = library.backViewFrom
+        if from > 180 { return "Off: heads turned away stay in Heads" }
+        let what = from <= 95 ? "profiles, lost profiles and backs" : from < 160 ? "lost profiles and backs" : "only the back of the head"
+        return "Hide heads turned \(Int(from))° or more: \(what)"
+    }
+
+    private var similarDetail: String {
+        let v = library.similarImages
+        guard v >= 1 else { return "Off: every image is shown" }
+        let what = v < 15 ? "near-identical copies only" : v < 45 ? "very similar images" : v < 75 ? "similar images" : "loosely alike images"
+        return "Keep the best copy of \(what) (\(Int(v)))"
+    }
+
+    private func setting(_ title: String, symbol: String, detail: String, @ViewBuilder control: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(title, systemImage: symbol).font(.subheadline.weight(.semibold))
+            control().frame(width: 260)
+            Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+        }
     }
 }
 

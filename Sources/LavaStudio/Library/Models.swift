@@ -71,8 +71,13 @@ struct RefItem: Codable, Identifiable, Hashable {
     var needsReview = false
     var manual = false
     var added: Date = Date()
-    /// Perceptual fingerprint for finding near-duplicates (see Duplicates).
-    var fingerprint: String?
+    /// What auto-sorting found before the Back view and Similar images settings were applied, so the
+    /// settings can be changed and applied again without sorting every image again.
+    var base: BaseSort?
+    /// Estimated head turn in degrees (see Tagger.headTurn).
+    var headTurn: Double?
+    var fullBody: Bool?
+    var personSubject: Bool?
     /// Full pixel count, so the largest copy of a duplicate set is kept.
     var pixels: Int?
     /// Set when this image was hidden as a near-duplicate of another: the kept copy's path.
@@ -81,6 +86,12 @@ struct RefItem: Codable, Identifiable, Hashable {
     var id: String { path }
     var url: URL { URL(fileURLWithPath: path) }
     var name: String { url.lastPathComponent }
+}
+
+struct BaseSort: Codable, Hashable {
+    var category: RefCategory
+    var tags: [String]
+    var confidence: Double
 }
 
 struct LinkedFolder: Codable, Identifiable, Hashable {

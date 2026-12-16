@@ -22,6 +22,20 @@ final class LibraryStore {
     private(set) var revisions: [String: Int] = [:]
     func revision(_ path: String) -> Int { revisions[path] ?? 0 }
 
+    /// Back view setting: a person whose head is turned at least this many degrees (90 profile,
+    /// 135 lost profile, 180 back of the head) goes to Not Used. Changing it re-sorts right away.
+    var backViewFrom: Double = Tagger.defaultBackViewFrom {
+        didSet { UserDefaults.standard.set(backViewFrom, forKey: "rules.backViewFrom"); scheduleRules() }
+    }
+    /// Similar images setting: 0 off, 1 near-identical only, 100 loosely alike (see Similarity).
+    var similarImages: Double = Similarity.defaultSetting {
+        didSet { UserDefaults.standard.set(similarImages, forKey: "rules.similarImages"); scheduleRules() }
+    }
+
+    @ObservationIgnored private var prints: [String: Similarity.Vector] = [:]
+    @ObservationIgnored private var printsLoaded = false
+    @ObservationIgnored private var rulesTask: Task<Void, Never>?
+    @ObservationIgnored private var rulesGeneration = 0
     @ObservationIgnored private var watcher: FolderWatcher?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var rescanTask: Task<Void, Never>?
@@ -29,13 +43,53 @@ final class LibraryStore {
     @ObservationIgnored private var tagQueue: [String] = []
 
     init() {
+        let defaults = UserDefaults.standard
+        backViewFrom = defaults.object(forKey: "rules.backViewFrom") as? Double ?? Tagger.defaultBackViewFrom
+        similarImages = defaults.object(forKey: "rules.similarImages") as? Double ?? Similarity.defaultSetting
         load()
+        releaseAgreeingHandSorts()
         if !folders.contains(where: \.isInbox) {
             folders.insert(LinkedFolder(path: AppPaths.inbox.path, isInbox: true), at: 0)
         }
         restartWatcher()
         rescan()
         resortIfRulesChanged()
+        loadPrints()
+    }
+
+    /// One-off: images moved by hand into the group auto-sorting had already picked (such as a bulk
+    /// move) go back to auto-sorting, so the Back view and Similar images settings can reach them.
+    /// Hand-sorts that disagree with auto-sorting, and anything put in Not Used by hand, stay locked.
+    private func releaseAgreeingHandSorts() {
+        let key = "rules.releasedAgreeingHandSorts"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        var released = 0
+        for i in items.indices where items[i].manual && items[i].category != .skip {
+            if let base = items[i].base, base.category == items[i].category {
+                items[i].manual = false
+                released += 1
+            }
+        }
+        UserDefaults.standard.set(true, forKey: key)
+        if released > 0 { scheduleSave() }
+    }
+
+    /// Reads the cached feature prints, then applies the settings.
+    private func loadPrints() {
+        let paths = items.map(\.path)
+        Task { [weak self] in
+            let loaded = await Task.detached(priority: .utility) { () -> [String: Similarity.Vector] in
+                var result: [String: Similarity.Vector] = [:]
+                for path in paths {
+                    if let v = Similarity.load(key: Thumbnails.key(for: URL(fileURLWithPath: path))) { result[path] = v }
+                }
+                return result
+            }.value
+            guard let self else { return }
+            self.prints.merge(loaded) { current, _ in current }
+            self.printsLoaded = true
+            self.scheduleRules()
+        }
     }
 
     /// When the sorting rules change, sorts auto-sorted references again in the background.
@@ -44,8 +98,8 @@ final class LibraryStore {
         let key = "taggerVersion"
         guard UserDefaults.standard.integer(forKey: key) < Tagger.version else { return }
         UserDefaults.standard.set(Tagger.version, forKey: key)
-        // Hand-sorted images keep their group but still need a fingerprint for duplicate finding.
-        enqueueTagging(also: items.filter { (!$0.manual && $0.category != .pending) || ($0.manual && $0.fingerprint.flatMap(Duplicates.parse) == nil) }.map(\.path))
+        // Hand-sorted images keep their group but still need a head-turn estimate and a print for finding similar images.
+        enqueueTagging(also: items.filter { $0.category != .pending }.map(\.path))
     }
 
     // MARK: Queries
@@ -164,7 +218,7 @@ final class LibraryStore {
         // Keep items from folders that are currently unreadable (e.g. unplugged drive); drop deleted files.
         let scannedFolders = Set(found.filter { !$0.value.isEmpty || FileManager.default.fileExists(atPath: folderPath($0.key) ?? "") }.keys)
         items = byPath.values.filter { seen.contains($0.path) || !scannedFolders.contains($0.folderID) }
-        markDuplicates()
+        scheduleRules()
         enqueueTagging()
         scheduleSave()
     }
@@ -187,14 +241,17 @@ final class LibraryStore {
                 let url = URL(fileURLWithPath: path)
                 let result = await Task.detached(priority: .utility) { () -> Tagger.Result? in
                     _ = Thumbnails.ensure(for: url)
-                    return Tagger.classify(url: url)
+                    let result = Tagger.classify(url: url)
+                    if let v = result?.featurePrint { Similarity.save(v, key: Thumbnails.key(for: url)) }
+                    return result
                 }.value
                 self.apply(result, to: path)
                 self.taggingDone += 1
                 if self.taggingDone % 20 == 0 { self.scheduleSave() }
+                if self.taggingDone % 100 == 0 { self.scheduleRules() }
             }
             self?.tagTask = nil
-            self?.markDuplicates()
+            self?.scheduleRules()
             self?.scheduleSave()
         }
     }
@@ -202,16 +259,21 @@ final class LibraryStore {
     private func apply(_ result: Tagger.Result?, to path: String) {
         guard let index = items.firstIndex(where: { $0.path == path }) else { return }
         if let result {
-            items[index].fingerprint = result.fingerprint
             items[index].pixels = result.pixels
+            items[index].headTurn = result.headTurn
+            items[index].fullBody = result.fullBody
+            items[index].personSubject = result.personSubject
+            items[index].base = BaseSort(category: result.category, tags: result.tags, confidence: result.confidence)
+            prints[path] = result.featurePrint
         }
-        // Hand-sorted images keep their group; hidden duplicates stay hidden until markDuplicates says otherwise.
-        guard !items[index].manual, items[index].duplicateOf == nil else { return }
-        if let result {
-            items[index].category = result.category
-            items[index].tags = result.tags
-            items[index].confidence = result.confidence
-            items[index].needsReview = result.needsReview
+        // Hand-sorted images keep their group.
+        guard !items[index].manual else { return }
+        items[index].duplicateOf = nil
+        if result != nil, let sorted = rulesOutcome(items[index]) {
+            items[index].category = sorted.category
+            items[index].tags = sorted.tags
+            items[index].confidence = sorted.confidence
+            items[index].needsReview = sorted.needsReview
         } else {
             items[index].category = .skip
             items[index].tags = ["Could not read"]
@@ -219,39 +281,89 @@ final class LibraryStore {
         }
     }
 
-    // MARK: Duplicates
+    // MARK: Back view and Similar images
 
-    /// Hides duplicates: in each set of copies of the same picture, the best copy stays and the
-    /// others go to Not Used tagged "Duplicate". Hand-sorted images are never moved; an image that
-    /// stops being a duplicate (its twin was deleted) is sorted again.
-    func markDuplicates() {
-        let entries: [(index: Int, print: Duplicates.Print)] = items.indices.compactMap { i in
-            items[i].fingerprint.flatMap(Duplicates.parse).map { (i, $0) }
+    private struct Outcome: Equatable {
+        var category: RefCategory
+        var tags: [String]
+        var confidence: Double
+        var needsReview: Bool
+    }
+
+    /// Where an auto-sorted image goes with the Back view setting, before similar images are looked at.
+    private func rulesOutcome(_ item: RefItem) -> Outcome? {
+        guard let base = item.base else { return nil }
+        if Tagger.isBackView(headTurn: item.headTurn, personSubject: item.personSubject ?? false,
+                             fullBody: item.fullBody ?? false, from: backViewFrom) {
+            return Outcome(category: .skip, tags: ["Back view"] + base.tags.filter { !$0.hasSuffix("?") }, confidence: 0.85, needsReview: false)
         }
-        let bestFirst = entries.indices.sorted { keepRank(items[entries[$0].index]) > keepRank(items[entries[$1].index]) }
-        var keeperFor: [Int: String] = [:]
-        for (duplicate, kept) in Duplicates.assign(entries.map(\.print), bestFirst: bestFirst) {
-            keeperFor[entries[duplicate].index] = items[entries[kept].index].path
+        return Outcome(category: base.category, tags: base.tags, confidence: base.confidence, needsReview: base.confidence < 0.7)
+    }
+
+    /// Applies the settings again shortly, so dragging a slider re-sorts once it settles.
+    func scheduleRules() {
+        guard printsLoaded else { return }
+        rulesTask?.cancel()
+        rulesTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(0.25))
+            guard !Task.isCancelled else { return }
+            await self?.applyRules()
         }
-        var changed = false, resort = false
+    }
+
+    /// Re-sorts auto-sorted images by the Back view and Similar images settings. Back views go to
+    /// Not Used; then, among the images still shown, in each set of very similar images the best
+    /// copy stays and the others go to Not Used tagged "Duplicate". Hand-sorted images never move,
+    /// and an image that stops matching (a setting changed, its twin was deleted) comes back.
+    func applyRules() async {
+        rulesGeneration += 1
+        let generation = rulesGeneration
+        var outcomes: [String: Outcome] = [:]
+        for item in items where !item.manual {
+            if let outcome = rulesOutcome(item) { outcomes[item.path] = outcome }
+        }
+        // Only images that are still shown are compared.
+        let candidates = items.filter { item in
+            guard prints[item.path] != nil else { return false }
+            if item.manual { return item.category != .skip && item.category != .pending }
+            guard let outcome = outcomes[item.path] else { return false }
+            return outcome.category != .skip
+        }
+        var keeperFor: [String: String] = [:]
+        if let threshold = Similarity.threshold(for: similarImages), candidates.count > 1 {
+            let vectors = candidates.map { prints[$0.path]! }
+            let order = candidates.indices.sorted { keepRank(candidates[$0]) > keepRank(candidates[$1]) }
+            let pairs = await Task.detached(priority: .userInitiated) {
+                Similarity.assign(vectors, bestFirst: order, threshold: threshold)
+            }.value
+            guard generation == rulesGeneration else { return }
+            for (duplicate, kept) in pairs { keeperFor[candidates[duplicate].path] = candidates[kept].path }
+        }
+        var changed = false
         for i in items.indices where !items[i].manual {
-            if let keeper = keeperFor[i] {
-                if items[i].duplicateOf != keeper || items[i].category != .skip {
-                    items[i].duplicateOf = keeper
-                    items[i].category = .skip
-                    items[i].tags = ["Duplicate"]
-                    items[i].confidence = 0.9
-                    items[i].needsReview = false
-                    changed = true
-                }
-            } else if items[i].duplicateOf != nil {
-                items[i].duplicateOf = nil
-                items[i].category = .pending
-                changed = true; resort = true
+            guard var outcome = outcomes[items[i].path] else { continue }
+            let keeper = keeperFor[items[i].path]
+            if keeper != nil {
+                outcome = Outcome(category: .skip, tags: ["Duplicate"] + outcome.tags.filter { !$0.hasSuffix("?") },
+                                  confidence: 0.9, needsReview: false)
+            }
+            let current = Outcome(category: items[i].category, tags: items[i].tags, confidence: items[i].confidence, needsReview: items[i].needsReview)
+            if current != outcome || items[i].duplicateOf != keeper {
+                items[i].category = outcome.category
+                items[i].tags = outcome.tags
+                items[i].confidence = outcome.confidence
+                items[i].needsReview = outcome.needsReview
+                items[i].duplicateOf = keeper
+                changed = true
             }
         }
         if changed { scheduleSave() }
-        if resort { enqueueTagging() }
+    }
+
+    /// How far apart two references are for the Similar images setting (nil until both are sorted).
+    func similarityDistance(_ a: String, _ b: String) -> Float? {
+        guard let x = prints[a], let y = prints[b] else { return nil }
+        return Similarity.distance(x, y)
     }
 
     /// Which copy of a duplicate set to keep: one you sorted by hand into a group, then the largest, then the oldest.
@@ -310,7 +422,7 @@ final class LibraryStore {
             items[index].size = Int64(values?.fileSize ?? 0)
             items[index].modified = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
             // Faces and bodies read differently once upright, so sort again unless you sorted it by hand.
-            if !items[index].manual { items[index].category = .pending; enqueueTagging() }
+            if !items[index].manual { items[index].category = .pending; enqueueTagging() } else { enqueueTagging(also: [path]) }
             scheduleSave()
         }
         return nil
