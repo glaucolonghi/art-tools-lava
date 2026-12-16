@@ -16,7 +16,12 @@ final class HeadTurnTests: XCTestCase {
 
     func testNoFaceTurnsFurtherTheLessWeSee() {
         XCTAssertEqual(Tagger.headTurn(evidence(features: true)), 90)
-        XCTAssertEqual(Tagger.headTurn(evidence(features: true, ears: true)), 100)
+        XCTAssertEqual(Tagger.headTurn(evidence(features: true, ears: true)), 90)
+        var both = evidence(features: true)
+        both.bothEyes = true
+        XCTAssertEqual(Tagger.headTurn(both), 40)
+        both.bothEars = true
+        XCTAssertEqual(Tagger.headTurn(both), 15)
         XCTAssertEqual(Tagger.headTurn(evidence(ears: true, upper: true)), 135)
         XCTAssertEqual(Tagger.headTurn(evidence(upper: true)), 180)
         XCTAssertEqual(Tagger.headTurn(evidence(tallest: 0.6)), 180)

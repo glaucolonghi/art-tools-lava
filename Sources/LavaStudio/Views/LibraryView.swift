@@ -106,19 +106,26 @@ extension LibraryView {
 /// The two automatic Not Used rules, as sliders. The library re-sorts as soon as one settles.
 struct NotUsedSettings: View {
     @Environment(LibraryStore.self) private var library
+    /// The sliders move these; the library only takes the value when a drag ends, so laying the
+    /// sliders out can never write a value into the settings.
+    @State private var backView: Double?
+    @State private var similar: Double?
 
     var body: some View {
-        @Bindable var library = library
         HStack(alignment: .top, spacing: 32) {
             setting("Back view", symbol: SkipReason.backView.symbol, detail: backViewDetail) {
-                Slider(value: $library.backViewFrom, in: 90...190, step: 5) {
+                Slider(value: Binding(get: { backView ?? library.backViewFrom }, set: { backView = $0 }), in: 90...190, step: 5) {
                     EmptyView()
-                } minimumValueLabel: { Text("Profile").font(.caption2) } maximumValueLabel: { Text("Off").font(.caption2) }
+                } minimumValueLabel: { Text("Profile").font(.caption2) } maximumValueLabel: { Text("Off").font(.caption2) } onEditingChanged: { editing in
+                    if !editing, let value = backView { library.backViewFrom = value; backView = nil }
+                }
             }
             setting("Similar images", symbol: SkipReason.duplicate.symbol, detail: similarDetail) {
-                Slider(value: $library.similarImages, in: 0...100, step: 1) {
+                Slider(value: Binding(get: { similar ?? library.similarImages }, set: { similar = $0 }), in: 0...100, step: 1) {
                     EmptyView()
-                } minimumValueLabel: { Text("Off").font(.caption2) } maximumValueLabel: { Text("Loose").font(.caption2) }
+                } minimumValueLabel: { Text("Off").font(.caption2) } maximumValueLabel: { Text("Loose").font(.caption2) } onEditingChanged: { editing in
+                    if !editing, let value = similar { library.similarImages = value; similar = nil }
+                }
             }
         }
         .padding(14)
@@ -127,14 +134,14 @@ struct NotUsedSettings: View {
     }
 
     private var backViewDetail: String {
-        let from = library.backViewFrom
+        let from = backView ?? library.backViewFrom
         if from > 180 { return "Off: heads turned away stay in Heads" }
         let what = from <= 95 ? "profiles, lost profiles and backs" : from < 160 ? "lost profiles and backs" : "only the back of the head"
         return "Hide heads turned \(Int(from))° or more: \(what)"
     }
 
     private var similarDetail: String {
-        let v = library.similarImages
+        let v = similar ?? library.similarImages
         guard v >= 1 else { return "Off: every image is shown" }
         let what = v < 15 ? "near-identical copies only" : v < 45 ? "very similar images" : v < 75 ? "similar images" : "loosely alike images"
         return "Keep the best copy of \(what) (\(Int(v)))"

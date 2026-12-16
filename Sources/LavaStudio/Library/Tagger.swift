@@ -35,7 +35,7 @@ enum Tagger {
                                       "monster", "creature", "bull", "cow", "goat", "sheep", "rabbit", "rodent", "bat", "feline", "canine"]
 
     /// Bump when the rules change so auto-sorted references get sorted again.
-    static let version = 5
+    static let version = 6
 
     /// What the head-turn estimate looks at, pulled out so it can be tested on its own.
     struct HeadEvidence {
@@ -43,8 +43,12 @@ enum Tagger {
         var faceYaw: Double?
         /// Nose or an eye seen clearly (pose confidence ≥ 0.3).
         var faceFeatures: Bool
+        /// Both eyes seen clearly.
+        var bothEyes: Bool = false
         /// An ear seen clearly.
         var ears: Bool
+        /// Both ears seen clearly.
+        var bothEars: Bool = false
         /// Neck or a shoulder seen clearly.
         var upperBody: Bool
         /// Tallest person box, as a share of the image height.
@@ -55,7 +59,12 @@ enum Tagger {
     /// the head), or nil when there's no person to judge.
     static func headTurn(_ e: HeadEvidence) -> Double? {
         if let yaw = e.faceYaw { return min(90, abs(yaw) * 180 / .pi) }
-        if e.faceFeatures { return e.ears ? 100 : 90 }
+        // No face measured: judge by which features the pose finds. Both eyes means it's facing us
+        // more than a profile does; a single eye or just the nose is a profile.
+        if e.faceFeatures {
+            if e.bothEyes { return e.bothEars ? 15 : 40 }
+            return 90
+        }
         if e.ears { return 135 }
         if e.upperBody || e.tallestHuman >= 0.45 { return 180 }
         return nil
@@ -123,7 +132,9 @@ enum Tagger {
         let turn = headTurn(HeadEvidence(
             faceYaw: faces.first.map { $0.yaw?.doubleValue ?? 0 },
             faceFeatures: bodies.contains { $0.faceFeatures },
+            bothEyes: bodies.contains { $0.bothEyes },
             ears: bodies.contains { $0.ears },
+            bothEars: bodies.contains { $0.bothEars },
             upperBody: upperBody,
             tallestHuman: tallestHuman))
         let otherSubject = animal || cartoon || sceneScore >= 0.5
@@ -213,12 +224,16 @@ enum Tagger {
         var upper = false
         var faceFeatures = false
         var ears = false
+        var bothEyes = false
+        var bothEars = false
 
         init(_ observation: VNHumanBodyPoseObservation) {
             let all = (try? observation.recognizedPoints(.all)) ?? [:]
             // Pose guesses a nose on the back of a head at low confidence, so only clear sightings count.
             faceFeatures = [.nose, .leftEye, .rightEye].contains { (all[$0]?.confidence ?? 0) >= 0.3 }
             ears = [.leftEar, .rightEar].contains { (all[$0]?.confidence ?? 0) >= 0.3 }
+            bothEyes = [.leftEye, .rightEye].allSatisfy { (all[$0]?.confidence ?? 0) >= 0.3 }
+            bothEars = [.leftEar, .rightEar].allSatisfy { (all[$0]?.confidence ?? 0) >= 0.3 }
             let points = all.filter { $0.value.confidence > 0.3 }
             upper = points[.neck] != nil || points[.leftShoulder] != nil || points[.rightShoulder] != nil
             func y(_ joint: VNHumanBodyPoseObservation.JointName) -> Double? { points[joint].map { Double($0.location.y) } }
