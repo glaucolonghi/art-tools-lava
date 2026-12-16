@@ -44,6 +44,8 @@ final class HeadTurnTests: XCTestCase {
     func testTurnTags() {
         XCTAssertEqual(Tagger.turnTag(5), "Front")
         XCTAssertEqual(Tagger.turnTag(30), "Three-quarter")
+        XCTAssertEqual(Tagger.turnTag(50), "Three-quarter")
+        XCTAssertEqual(Tagger.turnTag(60), "Profile")
         XCTAssertEqual(Tagger.turnTag(90), "Profile")
         XCTAssertEqual(Tagger.turnTag(135), "Lost profile")
         XCTAssertEqual(Tagger.turnTag(180), "Back of head")

@@ -35,7 +35,7 @@ enum Tagger {
                                       "monster", "creature", "bull", "cow", "goat", "sheep", "rabbit", "rodent", "bat", "feline", "canine"]
 
     /// Bump when the rules change so auto-sorted references get sorted again.
-    static let version = 6
+    static let version = 7
 
     /// What the head-turn estimate looks at, pulled out so it can be tested on its own.
     struct HeadEvidence {
@@ -79,7 +79,7 @@ enum Tagger {
 
     /// Sub-tag for a head by how far it's turned.
     static func turnTag(_ degrees: Double) -> String {
-        degrees < 17 ? "Front" : degrees < 43 ? "Three-quarter" : degrees <= 100 ? "Profile" : degrees < 160 ? "Lost profile" : "Back of head"
+        degrees < 17 ? "Front" : degrees < 55 ? "Three-quarter" : degrees <= 100 ? "Profile" : degrees < 160 ? "Lost profile" : "Back of head"
     }
 
     static func classify(url: URL) -> Result? {
